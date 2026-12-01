@@ -142,8 +142,11 @@ def _store_screening(user_id, screening):
     try:
         _write_screening(user_id, screening)
     except Exception as exc:  # noqa: BLE001 — logged, deliberately swallowed
-        print("[ats-sync] could not store hiring record for user %s: %s"
-              % (user_id, exc.__class__.__name__), flush=True)
+        # The message, capped, so on-call can tell a missing table from a
+        # dead connection. Values are bound parameters, so a database error
+        # names the column or constraint, not the data sent.
+        print("[ats-sync] could not store hiring record for user %s: %s: %s"
+              % (user_id, exc.__class__.__name__, str(exc)[:200]), flush=True)
 
 
 def _write_screening(user_id, screening):
