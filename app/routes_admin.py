@@ -1973,7 +1973,10 @@ def register(app):
                       compliance=progress.compliance_state(user_id),
                       compliance_event_labels=progress.COMPLIANCE_EVENT_LABELS,
                       can_review=can_write_tutor(request, tutor.captain_id),
-                      c2c=progress.c2c_offer(tutor))
+                      c2c=progress.c2c_offer(tutor),
+                      screening=wrap(db.one(
+                          "SELECT * FROM tutor_screening WHERE user_id = ?",
+                          (user_id,))))
 
     @app.route("/admin/tutors/<int:user_id>/classes", methods=["POST"])
     @captain_write_required
