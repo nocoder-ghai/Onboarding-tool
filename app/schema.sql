@@ -539,3 +539,17 @@ CREATE TABLE IF NOT EXISTS settings (
     description TEXT NOT NULL DEFAULT '',
     updated_at  TEXT
 );
+
+-- What the Training ATS knew about a coach from hiring: their Communication
+-- Test score, Math Test mark and interview recording. One row per tutor,
+-- written only by POST /api/ats/tutors (app/routes_api.py) and replaced
+-- wholesale whenever the ATS sends it. Read-only here: shown to staff on the
+-- tutor detail page, never to the tutor.
+CREATE TABLE IF NOT EXISTS tutor_screening (
+    user_id                 INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    comm_score              REAL,
+    comm_source             TEXT,
+    math_mark               TEXT,
+    interview_recording_url TEXT,
+    updated_at              TEXT
+);

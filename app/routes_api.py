@@ -11,10 +11,17 @@ One endpoint, CREATE-ONLY:
     Authorization: Bearer <ATS_SYNC_TOKEN>
     Content-Type: application/json
     {"name": "...", "email": "...", "phone": "...",
-     "db_id": "...", "grade_cohort_key": "k_5" | "g3_8" | "g9_12"}
+     "db_id": "...", "grade_cohort_key": "k_5" | "g3_8" | "g9_12",
+     "comm_score": 7.5, "comm_source": "native" | "ect",
+     "math_mark": "17/20", "interview_recording_url": "https://..."}
+
+The last four are optional: what the ATS knew about the coach from hiring.
 
 It never changes an account that already exists. A coach an admin created by
 hand, or one who has already started onboarding, keeps exactly what they have.
+The ONE exception is the hiring record above, which lives in its own table
+(`tutor_screening`) and holds nothing anyone signs in with: it is stored on a
+create AND on an "exists", so a coach an admin made by hand still gets it.
 
 Answers (always JSON, never the HTML error page):
 
@@ -89,6 +96,71 @@ def _exists_response(user, matched_on):
                           "is_active": bool(user["is_active"])}, status=200)
 
 
+# Hiring-record fields, all optional. Capped so a bad payload cannot store an
+# essay; anything unusable is dropped rather than refused, because the account
+# is the point of the call and a score is not worth failing it over.
+_SCREENING_TEXT_MAX = 2000
+
+
+def _screening_from(request):
+    """The hiring record in this request, or None when it carries none."""
+    raw_score = request.get("comm_score", None)
+    score = None
+    if isinstance(raw_score, (int, float)) and not isinstance(raw_score, bool):
+        if 0 <= raw_score <= 10:
+            score = float(raw_score)
+
+    def text(key, limit):
+        value = request.get(key, None)
+        if not isinstance(value, str):
+            return None
+        value = value.strip()
+        return value[:limit] if value else None
+
+    source = text("comm_source", 20)
+    if source not in (None, "native", "ect"):
+        source = None
+    mark = text("math_mark", 40)
+    url = text("interview_recording_url", _SCREENING_TEXT_MAX)
+    if url is not None and not url.lower().startswith(("https://", "http://")):
+        url = None
+
+    if score is None and source is None and mark is None and url is None:
+        return None
+    return {"comm_score": score, "comm_source": source, "math_mark": mark,
+            "interview_recording_url": url}
+
+
+def _store_screening(user_id, screening):
+    """Replace this tutor's hiring record. Touches no login field.
+
+    Replaced wholesale, not merged: the ATS sends everything it knows on every
+    push, so what is stored is always its latest view. Never raises, because
+    the account is what the caller is waiting on and a score must not fail it."""
+    if screening is None:
+        return
+    try:
+        _write_screening(user_id, screening)
+    except Exception as exc:  # noqa: BLE001 — logged, deliberately swallowed
+        # The message, capped, so on-call can tell a missing table from a
+        # dead connection. Values are bound parameters, so a database error
+        # names the column or constraint, not the data sent.
+        print("[ats-sync] could not store hiring record for user %s: %s: %s"
+              % (user_id, exc.__class__.__name__, str(exc)[:200]), flush=True)
+
+
+def _write_screening(user_id, screening):
+    db.execute(
+        "INSERT INTO tutor_screening (user_id, comm_score, comm_source, math_mark, "
+        "interview_recording_url, updated_at) VALUES (?, ?, ?, ?, ?, ?) "
+        "ON CONFLICT (user_id) DO UPDATE SET comm_score = excluded.comm_score, "
+        "comm_source = excluded.comm_source, math_mark = excluded.math_mark, "
+        "interview_recording_url = excluded.interview_recording_url, "
+        "updated_at = excluded.updated_at",
+        (user_id, screening["comm_score"], screening["comm_source"],
+         screening["math_mark"], screening["interview_recording_url"], db.now()))
+
+
 def register(app):
 
     @app.route("/api/ats/tutors", methods=["POST"])
@@ -107,6 +179,7 @@ def register(app):
         phone = security.normalise_phone(request.get("phone", "") or "")
         db_id = (request.get("db_id", "") or "").strip().lower()
         grade_key = (request.get("grade_cohort_key", "") or "").strip()
+        screening = _screening_from(request)
 
         # The same checks bulk-create applies, in the same order.
         if not name:
@@ -124,6 +197,7 @@ def register(app):
         if decision[0] == "conflict":
             return json_response({"result": "conflict", "reason": decision[1]}, status=409)
         if decision[0] == "exists":
+            _store_screening(decision[1]["id"], screening)
             return _exists_response(decision[1], decision[2])
 
         grade_cohort_id = None
@@ -145,12 +219,14 @@ def register(app):
             # decide the winner. Re-read and answer as if we had arrived second.
             decision = _decide(*_find_existing(email, phone, db_id))
             if decision[0] == "exists":
+                _store_screening(decision[1]["id"], screening)
                 return _exists_response(decision[1], decision[2])
             if decision[0] == "conflict":
                 return json_response({"result": "conflict", "reason": decision[1]},
                                      status=409)
             raise
 
+        _store_screening(user_id, screening)
         user = wrap(db.one("SELECT * FROM users WHERE id = ?", (user_id,)))
         session = progress.orientation_session_for(user)
         if session is not None:
