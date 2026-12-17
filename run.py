@@ -5,6 +5,7 @@
     python3 run.py seed [--demo]        load the onboarding journey (Part 1 content)
     python3 run.py serve [--port 8000]  start the web server
     python3 run.py create-admin         add an admin or viewer account
+    python3 run.py sync-c2c             pull C2C codes from the Google Sheet now
     python3 run.py sweep                queue deadline reminder notifications
     python3 run.py outbox               show queued emails (dev helper)
     python3 run.py reset --yes          delete the database and uploads
@@ -69,6 +70,10 @@ def cmd_serve(args):
     if warning:
         print("  ! %s" % warning)
     app = create_app()
+    from app import c2c_sync
+    if c2c_sync.start():
+        print("  C2C codes sync from the sheet every %d hour(s)"
+              % db.setting_int("c2c_sync_hours", 1))
     host = _flag(args, "--host", config.HOST)
     port = int(_flag(args, "--port", config.PORT))
     print("  Tutors: http://%s:%d/login    Admin: http://%s:%d/admin/login"
@@ -103,6 +108,15 @@ def cmd_sweep(args):
     from app import notify
     db.init_db()
     print("Queued %d deadline reminder(s)." % notify.deadline_sweep())
+
+
+def cmd_sync_c2c(args):
+    from app import c2c_sync
+    db.init_db()
+    result = c2c_sync.sync()
+    for row in result["assigned"]:
+        print("  %s: %s -> %s" % (row["tutor"], row["previous"] or "-", row["code"]))
+    print(db.setting("c2c_sync_status"))
 
 
 def cmd_outbox(args):
@@ -144,6 +158,7 @@ COMMANDS = {
     "serve": cmd_serve,
     "create-admin": cmd_create_admin,
     "sweep": cmd_sweep,
+    "sync-c2c": cmd_sync_c2c,
     "outbox": cmd_outbox,
     "reset": cmd_reset,
 }

@@ -12,7 +12,7 @@ import io
 import re
 import urllib.parse
 
-from . import audit, content, db, notify, progress, security, storage, util
+from . import audit, c2c_sync, content, db, notify, progress, security, storage, util
 from .auth import (admin_required, admin_write_required, can_write_tutor,
                    captain_write_required, start_preview, stop_preview)
 from .micro import HttpError, Response, file_response, redirect
@@ -2212,7 +2212,8 @@ def register(app):
         coach's DB ID."""
         if request.method == "GET":
             return render(request, "admin/tutors_c2c_codes.html", result=None,
-                          apply_url=db.setting("c2c_apply_url", ""))
+                          apply_url=db.setting("c2c_apply_url", ""),
+                          **_c2c_sheet_info())
 
         request.verify_csrf()
         from .auth import can_write
@@ -2232,70 +2233,48 @@ def register(app):
             request.flash("That file looks empty.", "error")
             return redirect("/admin/tutors/c2c-codes")
 
-        # Headers are compared with case, spaces and punctuation stripped, so
-        # "Teacher DBID", "teacher_db_id" and "DB ID" all land on the same column.
-        def norm(cell):
-            return re.sub(r"[^a-z0-9]", "", (cell or "").lower())
-
-        header = [norm(c) for c in rows[0]]
-
-        def column(names):
-            for name in names:
-                if name in header:
-                    return header.index(name)
-            return None
-
-        idx_dbid = column(["teacherdbid", "tutordbid", "coachdbid", "dbid"])
-        idx_name = column(["teachername", "tutorname", "coachname", "name"])
-        idx_code = column(["referralcode", "teacherreferralcode", "c2ccode",
-                           "c2creferralcode", "code"])
-        if idx_dbid is None or idx_code is None:
-            request.flash("The file needs a Teacher DBID column and a Referral "
-                          "Code column in its first row.", "error")
+        try:
+            outcome = c2c_sync.apply_rows(rows)
+        except ValueError as exc:
+            request.flash(str(exc).replace("sheet", "file", 1), "error")
             return redirect("/admin/tutors/c2c-codes")
-        data_rows = rows[1:]
-
-        assigned, skipped, seen = [], [], {}
-        for row in data_rows:
-            def cell(index):
-                if index is None or index >= len(row):
-                    return ""
-                return _clean_cell(row[index])
-
-            db_id, code = cell(idx_dbid), cell(idx_code)
-            label = db_id or cell(idx_name) or "blank row"
-            if cell(idx_name) and db_id:
-                label = "%s (%s)" % (cell(idx_name), db_id)
-            if not db_id or not code:
-                skipped.append("%s — needs both a DB ID and a referral code"
-                               % label)
-                continue
-            tutor = wrap(db.one(
-                "SELECT * FROM users WHERE LOWER(db_id) = LOWER(?) "
-                "AND role_key = 'tutor'", (db_id,)))
-            if tutor is None:
-                skipped.append("%s — no coach has that DB ID" % label)
-                continue
-            if code.upper() in seen and seen[code.upper()] != tutor.id:
-                skipped.append("%s — %s appears twice in this file"
-                               % (label, code))
-                continue
-            clash = _c2c_code_owner(code, tutor.id)
-            if clash:
-                skipped.append("%s — %s already belongs to %s"
-                               % (label, code, clash.name))
-                continue
-            seen[code.upper()] = tutor.id
-            db.update("users", tutor.id, {"c2c_code": code})
-            assigned.append({"tutor": tutor.name, "identifier": tutor.db_id,
-                             "code": code, "previous": tutor.c2c_code or ""})
+        assigned, skipped = outcome["assigned"], outcome["skipped"]
+        if outcome["no_match"]:
+            skipped.append("%d row(s) — no coach in the tool has that DB ID"
+                           % outcome["no_match"])
 
         audit.record(request, "tutor.c2c_codes", "report", None,
                      "Loaded C2C codes for %d tutor(s), %d skipped"
                      % (len(assigned), len(skipped)))
         return render(request, "admin/tutors_c2c_codes.html",
                       apply_url=db.setting("c2c_apply_url", ""),
+                      **_c2c_sheet_info(),
                       result={"assigned": assigned, "skipped": skipped[:50],
+                              "skipped_count": len(skipped)})
+
+    def _c2c_sheet_info():
+        return {"sheet_url": db.setting("c2c_sheet_url", ""),
+                "sync_status": db.setting("c2c_sync_status", ""),
+                "sync_hours": db.setting_int("c2c_sync_hours", 1)}
+
+    @app.route("/admin/tutors/c2c-codes/sync", methods=["POST"])
+    @writes
+    def tutors_c2c_codes_sync(request):
+        """Pull the C2C sheet now instead of waiting for the hourly run."""
+        try:
+            outcome = c2c_sync.sync(request)
+        except Exception as exc:
+            request.flash("Couldn't sync from the sheet: %s" % exc, "error")
+            return redirect("/admin/tutors/c2c-codes")
+        skipped = outcome["skipped"]
+        if outcome["no_match"]:
+            skipped.append("%d row(s) — no coach in the tool has that DB ID"
+                           % outcome["no_match"])
+        return render(request, "admin/tutors_c2c_codes.html",
+                      apply_url=db.setting("c2c_apply_url", ""),
+                      **_c2c_sheet_info(),
+                      result={"assigned": outcome["assigned"],
+                              "skipped": skipped[:50],
                               "skipped_count": len(skipped)})
 
     # ------------------------------------------------- bulk attendance CSV -- #
@@ -2528,6 +2507,12 @@ def register(app):
         ("c2c_apply_url",
          "C2C apply link for friends (the coach's code is added as ?ref=)",
          "text"),
+        ("c2c_sheet_url",
+         "C2C codes Google Sheet (link-viewable; pulled automatically)",
+         "text"),
+        ("c2c_sync_hours",
+         "Hours between C2C sheet pulls (0 = off; takes effect on restart)",
+         "number"),
     ]
 
     @app.route("/admin/settings", methods=["GET", "POST"])

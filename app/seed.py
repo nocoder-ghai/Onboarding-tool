@@ -371,6 +371,11 @@ SETTINGS = [
      "Days after graduating that a coach has to earn the C2C referral reward"),
     ("c2c_apply_url", "https://tutorhiring.cuemath.com/",
      "Apply link for referred friends — the coach's C2C code is added as ?ref="),
+    ("c2c_sheet_url",
+     "https://docs.google.com/spreadsheets/d/1HxozQAzs1QGItUXqeyObTO9vpssJyNC4j22Igs9oWFg/edit?gid=815415261#gid=815415261",
+     "Google Sheet the C2C codes are pulled from (anyone with the link can view)"),
+    ("c2c_sync_hours", "1",
+     "Hours between automatic C2C sheet pulls (0 = off)"),
 ]
 
 CUEMATH_POLICIES = [
