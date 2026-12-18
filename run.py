@@ -6,6 +6,7 @@
     python3 run.py serve [--port 8000]  start the web server
     python3 run.py create-admin         add an admin or viewer account
     python3 run.py sync-c2c             pull C2C codes from the Google Sheet now
+    python3 run.py sync-ats-grads       pull graduation dates from the Training ATS now
     python3 run.py sweep                queue deadline reminder notifications
     python3 run.py outbox               show queued emails (dev helper)
     python3 run.py reset --yes          delete the database and uploads
@@ -70,7 +71,10 @@ def cmd_serve(args):
     if warning:
         print("  ! %s" % warning)
     app = create_app()
-    from app import c2c_sync
+    from app import ats_grad_sync, c2c_sync
+    if ats_grad_sync.start():
+        print("  Graduation dates sync from the ATS every %d hour(s)"
+              % db.setting_int("ats_grad_sync_hours", 1))
     if c2c_sync.start():
         print("  C2C codes sync from the sheet every %d hour(s)"
               % db.setting_int("c2c_sync_hours", 1))
@@ -119,6 +123,16 @@ def cmd_sync_c2c(args):
     print(db.setting("c2c_sync_status"))
 
 
+def cmd_sync_ats_grads(args):
+    from app import ats_grad_sync
+    db.init_db()
+    result = ats_grad_sync.sync()
+    for row in result["updated"]:
+        print("  %s: %s -> %s (%s)" % (row["tutor"], row["previous"] or "-",
+                                       row["graduated_on"], row["matched_on"]))
+    print(db.setting("ats_grad_sync_status"))
+
+
 def cmd_outbox(args):
     from app import notify
     db.init_db()
@@ -159,6 +173,7 @@ COMMANDS = {
     "create-admin": cmd_create_admin,
     "sweep": cmd_sweep,
     "sync-c2c": cmd_sync_c2c,
+    "sync-ats-grads": cmd_sync_ats_grads,
     "outbox": cmd_outbox,
     "reset": cmd_reset,
 }

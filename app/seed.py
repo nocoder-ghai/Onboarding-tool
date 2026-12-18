@@ -374,6 +374,8 @@ SETTINGS = [
     ("c2c_sheet_url",
      "https://docs.google.com/spreadsheets/d/1HxozQAzs1QGItUXqeyObTO9vpssJyNC4j22Igs9oWFg/edit?gid=815415261#gid=815415261",
      "Google Sheet the C2C codes are pulled from (anyone with the link can view)"),
+    ("ats_grad_sync_hours", "1",
+     "Hours between automatic ATS graduation-date pulls (0 = off)"),
     ("c2c_sync_hours", "1",
      "Hours between automatic C2C sheet pulls (0 = off)"),
 ]

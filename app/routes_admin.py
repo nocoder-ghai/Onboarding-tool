@@ -9,10 +9,11 @@ both enforced by the @writes decorator.
 import csv
 import datetime
 import io
+import os
 import re
 import urllib.parse
 
-from . import audit, c2c_sync, content, db, notify, progress, security, storage, util
+from . import ats_grad_sync, audit, c2c_sync, content, db, notify, progress, security, storage, util
 from .auth import (admin_required, admin_write_required, can_write_tutor,
                    captain_write_required, start_preview, stop_preview)
 from .micro import HttpError, Response, file_response, redirect
@@ -2255,7 +2256,27 @@ def register(app):
     def _c2c_sheet_info():
         return {"sheet_url": db.setting("c2c_sheet_url", ""),
                 "sync_status": db.setting("c2c_sync_status", ""),
-                "sync_hours": db.setting_int("c2c_sync_hours", 1)}
+                "sync_hours": db.setting_int("c2c_sync_hours", 1),
+                "ats_grad_status": db.setting("ats_grad_sync_status", ""),
+                "ats_grad_hours": db.setting_int("ats_grad_sync_hours", 1),
+                "ats_grad_ready": bool(os.environ.get("ATS_DB_URL"))}
+
+    @app.route("/admin/tutors/ats-graduations/sync", methods=["POST"])
+    @writes
+    def tutors_ats_grad_sync(request):
+        """Pull graduation dates from the ATS now."""
+        try:
+            outcome = ats_grad_sync.sync()
+        except Exception as exc:
+            request.flash("Couldn't sync from the ATS: %s"
+                          % (exc if isinstance(exc, ValueError)
+                             else exc.__class__.__name__), "error")
+            return redirect("/admin/tutors/c2c-codes")
+        audit.record(request, "tutor.ats_grad_sync", "report", None,
+                     db.setting("ats_grad_sync_status", ""))
+        request.flash("Graduation dates synced: %d updated."
+                      % len(outcome["updated"]), "ok")
+        return redirect("/admin/tutors/c2c-codes")
 
     @app.route("/admin/tutors/c2c-codes/sync", methods=["POST"])
     @writes
@@ -2510,6 +2531,9 @@ def register(app):
         ("c2c_sheet_url",
          "C2C codes Google Sheet (link-viewable; pulled automatically)",
          "text"),
+        ("ats_grad_sync_hours",
+         "Hours between ATS graduation-date pulls (0 = off; takes effect on restart)",
+         "number"),
         ("c2c_sync_hours",
          "Hours between C2C sheet pulls (0 = off; takes effect on restart)",
          "number"),
